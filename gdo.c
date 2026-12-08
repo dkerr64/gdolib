@@ -1409,7 +1409,6 @@ static void gdo_sync_task(void *arg)
                 .name = "v1_status_timer"
             };
 
-            esp_timer_handle_t v1_status_timer;
             if (esp_timer_create(&timer_args, &v1_status_timer) != ESP_OK) {
                 ESP_LOGE(TAG, "SYNC TASK: Failed to create V1 status timer");
                 synced = false;
@@ -1426,6 +1425,7 @@ static void gdo_sync_task(void *arg)
                 ESP_LOGW(TAG, "SYNC TASK: secplus V1 panel emulation failed, trying secplus V2 panel emulation");
                 esp_timer_stop(v1_status_timer);
                 esp_timer_delete(v1_status_timer);
+                v1_status_timer = NULL;
             } else {
                 goto done;
             }
