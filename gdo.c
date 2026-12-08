@@ -226,12 +226,14 @@ esp_err_t gdo_init(const gdo_config_t *config)
                                         .arg = NULL,
                                         .dispatch_method = ESP_TIMER_TASK,
                                         .name = "motion_detect_timer"};
+  ESP_LOGD(TAG, "Creating motion detect timer");
   err = esp_timer_create(&timer_args, &motion_detect_timer);
   if (err != ESP_OK)
   {
     return err;
   }
 
+  ESP_LOGD(TAG, "Creating door position sync timer");
   timer_args.callback = door_position_sync_timer_cb;
   timer_args.arg = NULL;
   timer_args.dispatch_method = ESP_TIMER_TASK;
@@ -244,6 +246,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
 
   if (!g_config.obst_from_status && g_config.obst_in_pin != GPIO_NUM_NC)
   {
+    ESP_LOGD(TAG, "Configuring obstruction input pin %d", g_config.obst_in_pin);
     // obst_invert flips the idle/pull direction and the edge we interrupt on so an
     // inverted obstruction sensor (idle low, pulses high) is treated the same as the
     // default (idle high, pulses low).
@@ -266,17 +269,20 @@ esp_err_t gdo_init(const gdo_config_t *config)
     }
 
     err = gpio_install_isr_service(GDO_ISR_PRIORITY);
+    ESP_LOGD(TAG, "Installing GPIO ISR service, rc=%s", esp_err_to_name(err));
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
       return err;
     }
 
     err = gpio_isr_handler_add(g_config.obst_in_pin, obst_isr_handler, (void *)&obst_stats);
+    ESP_LOGD(TAG, "Adding obstruction ISR handler for GPIO %d, rc=%s", g_config.obst_in_pin, esp_err_to_name(err));
     if (err != ESP_OK)
     {
       return err;
     }
 
+    ESP_LOGD(TAG, "Creating obstruction timer");
     timer_args.callback = obst_timer_cb;
     timer_args.arg = (void *)&obst_stats;
     timer_args.dispatch_method = ESP_TIMER_TASK;
@@ -304,6 +310,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
   {
     // we need to install gpio isr service for later use
     err = gpio_install_isr_service(GDO_ISR_PRIORITY);
+    ESP_LOGI(TAG, "Installing GPIO ISR service for dry-contact pins, rc=%s", esp_err_to_name(err));
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
       return err;
@@ -312,6 +319,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
 
   if (g_status.tof_timer_active)
   {
+    ESP_LOGD(TAG, "Creating TOF timer");
     timer_args.callback = tof_timer_cb;
     timer_args.arg = (void *)&g_status;
     timer_args.dispatch_method = ESP_TIMER_TASK;
@@ -365,6 +373,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
   if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
   {
     // Need to setup the pins we will use for dry-contact output
+    ESP_LOGD(TAG, "Configuring UART TX dry-contact GPIO output pin %d", g_config.uart_tx_pin);
     gpio_config_t io_conf = {
         .pin_bit_mask = (1ULL << g_config.uart_tx_pin),
         .mode = GPIO_MODE_OUTPUT,
@@ -384,6 +393,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
   }
   else
   {
+    ESP_LOGD(TAG, "Configuring UART %d", g_config.uart_num);
     // dry contact does not require serial comms
     // Begin in secplus protocol v1 as its the easiest to detect.
     // Reset pins to a known state before configuring the UART peripheral
@@ -430,6 +440,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
     return ESP_ERR_NO_MEM;
   }
 
+  ESP_LOGI(TAG, "GDO driver initialized");
   return ESP_OK;
 }
 
@@ -453,18 +464,21 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(v1_status_timer);
     esp_timer_delete(v1_status_timer);
     v1_status_timer = NULL;
+    ESP_LOGD(TAG, "Stopped v1 status timer");
   }
 
   if (gdo_main_task_handle)
   {
     vTaskDelete(gdo_main_task_handle);
     gdo_main_task_handle = NULL;
+    ESP_LOGD(TAG, "Stopped main task");
   }
 
   if (gdo_sync_task_handle)
   {
     vTaskDelete(gdo_sync_task_handle);
     gdo_sync_task_handle = NULL;
+    ESP_LOGD(TAG, "Stopped sync task");
   }
 
   for (int i = 0; i < GDO_CONTACT_MAX - 1; i++)
@@ -473,6 +487,7 @@ esp_err_t gdo_deinit(void)
     {
       vTaskDelete(gdo_contact_task_handle[i]);
       gdo_contact_task_handle[i] = NULL;
+      ESP_LOGD(TAG, "Stopped contact task %d", i);
     }
   }
 
@@ -480,12 +495,14 @@ esp_err_t gdo_deinit(void)
   {
     vQueueDelete(gdo_tx_queue);
     gdo_tx_queue = NULL;
+    ESP_LOGD(TAG, "Deleted TX queue");
   }
 
   if (gdo_event_queue)
   {
     vQueueDelete(gdo_event_queue);
     gdo_event_queue = NULL;
+    ESP_LOGD(TAG, "Deleted event queue");
   }
 
   if (motion_detect_timer)
@@ -493,6 +510,7 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(motion_detect_timer);
     esp_timer_delete(motion_detect_timer);
     motion_detect_timer = NULL;
+    ESP_LOGD(TAG, "Stopped TOF timer");
   }
 
   if (door_position_sync_timer)
@@ -500,6 +518,7 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(door_position_sync_timer);
     esp_timer_delete(door_position_sync_timer);
     door_position_sync_timer = NULL;
+    ESP_LOGD(TAG, "Stopped door position sync timer");
   }
 
   if (obst_timer)
@@ -507,6 +526,7 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(obst_timer);
     esp_timer_delete(obst_timer);
     obst_timer = NULL;
+    ESP_LOGD(TAG, "Stopped obstruction timer");
   }
 
   if (tof_timer)
@@ -514,9 +534,11 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(tof_timer);
     esp_timer_delete(tof_timer);
     tof_timer = NULL;
+    ESP_LOGD(TAG, "Stopped TOF timer");
   }
 
   g_protocol_forced = false;
+  g_status = (gdo_status_t){0};
   g_status.synced = false;
   g_status.protocol = GDO_PROTOCOL_UNKNOWN;
   g_status.door = GDO_DOOR_STATE_UNKNOWN;
@@ -578,8 +600,11 @@ esp_err_t gdo_start(gdo_event_callback_t event_callback, void *user_arg)
   esp_err_t err = ESP_OK;
   if (!gdo_tx_queue)
   { // using this as a proxy for the driver being initialized
+    ESP_LOGE(TAG, "GDO driver is not initialized");
     return ESP_ERR_INVALID_STATE;
   }
+
+  ESP_LOGD(TAG, "Starting GDO driver");
   g_user_cb_arg = user_arg;
 
   if (g_status.protocol != GDO_PROTOCOL_DRY_CONTACT)
@@ -1363,16 +1388,20 @@ static void gdo_sync_task(void *arg)
   }
 
     if (g_status.protocol != GDO_PROTOCOL_SEC_PLUS_V2) {
+        ESP_LOGI(TAG, "SYNC TASK: Attempting V1 sync");
         uart_set_baudrate(g_config.uart_num, 1200);
         uart_set_parity(g_config.uart_num, UART_PARITY_EVEN);
         uart_flush(g_config.uart_num);
         xQueueReset(gdo_event_queue);
 
         // Delay forever if there is a smart panel connected to allow it to come online and sync before we do anything.
+        if (g_status.protocol == GDO_PROTOCOL_SEC_PLUS_V1_WITH_SMART_PANEL) {
+          ESP_LOGI(TAG, "SYNC TASK: Waiting indefinitely for smart panel to come online");
+        }
         ulTaskNotifyTake(pdTRUE, g_status.protocol == GDO_PROTOCOL_SEC_PLUS_V1_WITH_SMART_PANEL ? portMAX_DELAY : pdMS_TO_TICKS(5000));
 
         if (g_status.door == GDO_DOOR_STATE_UNKNOWN) {
-            ESP_LOGW(TAG, "V1 panel not found, trying emulation");
+            ESP_LOGW(TAG, "SYNC TASK: V1 smart panel not found, trying emulation");
             esp_timer_create_args_t timer_args = {
                 .callback = v1_status_timer_cb,
                 .arg = NULL,
@@ -1382,7 +1411,7 @@ static void gdo_sync_task(void *arg)
 
             esp_timer_handle_t v1_status_timer;
             if (esp_timer_create(&timer_args, &v1_status_timer) != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to create V1 status timer");
+                ESP_LOGE(TAG, "SYNC TASK: Failed to create V1 status timer");
                 synced = false;
                 goto done;
             } else {
@@ -1394,19 +1423,20 @@ static void gdo_sync_task(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
 
             if (g_status.door == GDO_DOOR_STATE_UNKNOWN && !g_protocol_forced) {
-                ESP_LOGW(TAG, "secplus V1 panel emulation failed, trying secplus V2 panel emulation");
+                ESP_LOGW(TAG, "SYNC TASK: secplus V1 panel emulation failed, trying secplus V2 panel emulation");
                 esp_timer_stop(v1_status_timer);
                 esp_timer_delete(v1_status_timer);
             } else {
                 goto done;
             }
         } else {
-            ESP_LOGI(TAG, "V1 panel found");
+            ESP_LOGI(TAG, "SYNC TASK: V1 smart wall panel found");
             g_status.protocol = GDO_PROTOCOL_SEC_PLUS_V1_WITH_SMART_PANEL;
             goto done;
         }
     }
 
+    ESP_LOGI(TAG, "SYNC TASK: Attempting V2 sync");
     uint32_t timeout = esp_timer_get_time() / 1000 + 5000;
     uint8_t sync_stage = 0;
     g_status.protocol = GDO_PROTOCOL_SEC_PLUS_V2;
@@ -1498,6 +1528,7 @@ done:
         g_status.protocol = 0;
     }
 
+    ESP_LOGI(TAG, "SYNC TASK: Sync complete (synced=%d)", synced);
     queue_event((gdo_event_t){GDO_EVENT_SYNC_COMPLETE});
     gdo_sync_task_handle = NULL;
     vTaskDelete(NULL);
