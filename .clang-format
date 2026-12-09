@@ -1,0 +1,18 @@
+BasedOnStyle: LLVM
+ColumnLimit: 135
+NamespaceIndentation: None
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: true
+  AfterFunction: true
+  BeforeLambdaBody: true
+  AfterNamespace: false
+  AfterControlStatement: Always
+  BeforeElse: true
+  AfterClass: true
+  AfterStruct: true
+  AfterEnum: true
+  AfterUnion: true
+AllowShortLambdasOnASingleLine: None
+BinPackArguments: false
+AllowShortFunctionsOnASingleLine: Inline
