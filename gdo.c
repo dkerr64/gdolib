@@ -607,7 +607,7 @@ esp_err_t gdo_start(gdo_event_callback_t event_callback, void *user_arg)
   ESP_LOGD(TAG, "Starting GDO driver");
   g_user_cb_arg = user_arg;
 
-  if (g_status.protocol != GDO_PROTOCOL_DRY_CONTACT)
+  if (!PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
   {
     err = uart_driver_install(g_config.uart_num, RX_BUFFER_SIZE, 0, 32,
                               &gdo_event_queue, 0);
@@ -988,9 +988,10 @@ esp_err_t gdo_light_on_check(bool check)
 
   if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
   {
-    err = ESP_ERR_NOT_SUPPORTED;
+    return ESP_ERR_NOT_SUPPORTED;
   }
-  else if (PROTOCOL_IS_SEC_PLUS_V1(g_status.protocol))
+
+  if (PROTOCOL_IS_SEC_PLUS_V1(g_status.protocol))
   {
     // Sec+1.0 is a toggle, so we need to know current light state (if we care)
     if (!check || g_status.light != GDO_LIGHT_STATE_ON)
@@ -1031,9 +1032,10 @@ esp_err_t gdo_light_off_check(bool check)
 
   if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
   {
-    err = ESP_ERR_NOT_SUPPORTED;
+    return ESP_ERR_NOT_SUPPORTED;
   }
-  else if (PROTOCOL_IS_SEC_PLUS_V1(g_status.protocol))
+
+  if (PROTOCOL_IS_SEC_PLUS_V1(g_status.protocol))
   {
     // Sec+1.0 is a toggle, so we need to know current light state (if we care)
     if (!check || g_status.light != GDO_LIGHT_STATE_OFF)
@@ -1070,6 +1072,11 @@ esp_err_t gdo_light_off()
  */
 esp_err_t gdo_light_toggle(void)
 {
+  if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
+  {
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+
   if (g_status.light == GDO_LIGHT_STATE_ON)
   {
     return gdo_light_off();
@@ -1091,6 +1098,11 @@ esp_err_t gdo_light_toggle(void)
  */
 esp_err_t gdo_lock(void)
 {
+  if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
+  {
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+
   if (g_status.lock == GDO_LOCK_STATE_LOCKED)
   {
     return ESP_OK;
@@ -1113,6 +1125,11 @@ esp_err_t gdo_lock(void)
  */
 esp_err_t gdo_unlock(void)
 {
+  if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
+  {
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+
   if (g_status.lock == GDO_LOCK_STATE_UNLOCKED)
   {
     return ESP_OK;
@@ -1135,6 +1152,11 @@ esp_err_t gdo_unlock(void)
  */
 esp_err_t gdo_lock_toggle(void)
 {
+  if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
+  {
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+
   if (g_status.lock == GDO_LOCK_STATE_LOCKED)
   {
     return gdo_unlock();
@@ -2471,7 +2493,7 @@ static void gdo_main_task(void *arg)
           break;
         }
 
-        if ((g_status.protocol != GDO_PROTOCOL_DRY_CONTACT) && (rx_pending || gpio_get_level(g_config.uart_rx_pin)))
+        if ((!PROTOCOL_IS_DRY_CONTACT(g_status.protocol)) && (rx_pending || gpio_get_level(g_config.uart_rx_pin)))
         {
           // If not synced yet just delete the message as the sync loop will resend it
           if (!g_status.synced)
@@ -2521,7 +2543,7 @@ static void gdo_main_task(void *arg)
           ESP_LOGE(TAG, "Failed to TX message: %s - %s", PROTOCOL_IS_SEC_PLUS_V2(g_status.protocol) ? cmd_to_string(tx_message.cmd) : v1_cmd_to_string(tx_message.cmd), esp_err_to_name(err));
           // TODO: send message to app about the failure
         }
-        else if (g_status.protocol != GDO_PROTOCOL_DRY_CONTACT)
+        else if (!PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
         {
           // if dry contact then last_tx_time and send command is irrelevant
           if ((PROTOCOL_IS_SEC_PLUS_V1(g_status.protocol)) &&
