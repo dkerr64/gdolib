@@ -27,6 +27,9 @@
 
 static const char *TAG = "gdolib";
 
+#define NOTIFY_EVENT_BIT (1UL << 0) // for ISR handler tasks
+#define NOTIFY_CLEANUP_BIT (1UL << 1)
+
 /***************************** LOCAL FUNCTION DECLARATIONS ****************************/
 static void obst_isr_handler(void *arg);
 static void gdo_main_task(void *arg);
@@ -117,7 +120,7 @@ static gdo_config_t g_config;
 static uint32_t g_door_start_moving_ms;
 static TaskHandle_t gdo_main_task_handle;
 static TaskHandle_t gdo_sync_task_handle;
-static TaskHandle_t gdo_contact_task_handle[GDO_CONTACT_MAX - 1];
+static gdo_contact_t gdo_contact_info[GDO_CONTACT_MAX - 1];
 static QueueHandle_t gdo_tx_queue;
 static QueueHandle_t gdo_event_queue;
 static esp_timer_handle_t motion_detect_timer;
@@ -221,9 +224,23 @@ esp_err_t gdo_init(const gdo_config_t *config)
   if (g_config.dc_pulse_width_ms == 0)
     g_config.dc_pulse_width_ms = GDO_DRY_CONTACT_PULSE_WIDTH_MS;
 
-  esp_timer_create_args_t timer_args = {
-      .callback = motion_detect_timer_cb, .arg = NULL, .dispatch_method = ESP_TIMER_TASK, .name = "motion_detect_timer"};
+  // If using dry contact protocol, then gdo_set_protocol() must be called before initialization so we know the protocol being used.
+  // Dry contact protocol does not support obstruction detection with obst_from_status enabled, bail out before any initialization.
+  if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol) && g_config.obst_from_status)
+  {
+    ESP_LOGE(
+        TAG,
+        "Failed to initialize GDOLIB... dry contact protocol does not support obstruction detection with obst_from_status enabled");
+    return ESP_FAIL;
+  }
+
   ESP_LOGD(TAG, "Creating motion detect timer");
+  esp_timer_create_args_t timer_args = {
+      .callback = motion_detect_timer_cb,
+      .arg = NULL,
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "motion_detect_timer",
+  };
   err = esp_timer_create(&timer_args, &motion_detect_timer);
   if (err != ESP_OK)
   {
@@ -241,12 +258,25 @@ esp_err_t gdo_init(const gdo_config_t *config)
     return err;
   }
 
+  // If any of the input pins are configured (not GPIO_NUM_NC), we need to install the GPIO ISR service.
+  if (g_config.dc_close_pin != GPIO_NUM_NC || g_config.dc_open_pin != GPIO_NUM_NC || g_config.dc_toggle_pin != GPIO_NUM_NC ||
+      g_config.obst_in_pin != GPIO_NUM_NC)
+  {
+    ESP_LOGD(TAG, "Installing GPIO ISR service");
+    err = gpio_install_isr_service(GDO_ISR_PRIORITY);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+    {
+      // Invalid state means the ISR service is already installed, so we can ignore it. Any other error is returned.
+      return err;
+    }
+  }
+
   if (!g_config.obst_from_status && g_config.obst_in_pin != GPIO_NUM_NC)
   {
+    // Obstruction from status and obstruction from input pins are mutually exclusive.
     ESP_LOGD(TAG, "Configuring obstruction input pin %d", g_config.obst_in_pin);
-    // obst_invert flips the idle/pull direction and the edge we interrupt on so an
-    // inverted obstruction sensor (idle low, pulses high) is treated the same as the
-    // default (idle high, pulses low).
+    // obst_invert flips the idle/pull direction and the edge we interrupt on so an inverted obstruction sensor (idle low, pulses high)
+    // is treated the same as the default (idle high, pulses low).
     gpio_config_t io_conf = {
         .pin_bit_mask = (1ULL << g_config.obst_in_pin),
         .mode = GPIO_MODE_INPUT,
@@ -261,13 +291,6 @@ esp_err_t gdo_init(const gdo_config_t *config)
 
     err = gpio_config(&io_conf);
     if (err != ESP_OK)
-    {
-      return err;
-    }
-
-    err = gpio_install_isr_service(GDO_ISR_PRIORITY);
-    ESP_LOGD(TAG, "Installing GPIO ISR service, rc=%s", esp_err_to_name(err));
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
     {
       return err;
     }
@@ -297,25 +320,16 @@ esp_err_t gdo_init(const gdo_config_t *config)
       return err;
     }
   }
-  else if (PROTOCOL_IS_DRY_CONTACT(g_status.protocol) && g_config.obst_in_pin == GPIO_NUM_NC && !g_config.obst_from_status)
+  else if (g_config.obst_from_status)
   {
-    // dry contact protocol requires either obstruction sensor input pin or obst_from_status
-    ESP_LOGE(
-        TAG,
-        "Failed to initialize GDOLIB... dry contact protocol requires either obstruction sensor GPIO pin or obst_from_status enabled");
-    return ESP_FAIL;
+    ESP_LOGD(TAG, "Obstruction will be determined from GDO status messages, no GPIO input pin configured");
   }
-  else if (g_config.dc_close_pin != GPIO_NUM_NC || g_config.dc_open_pin != GPIO_NUM_NC || g_config.dc_toggle_pin != GPIO_NUM_NC)
+  else
   {
-    // we need to install gpio isr service for later use
-    err = gpio_install_isr_service(GDO_ISR_PRIORITY);
-    ESP_LOGI(TAG, "Installing GPIO ISR service for dry-contact pins, rc=%s", esp_err_to_name(err));
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
-    {
-      return err;
-    }
+    ESP_LOGW(TAG, "Obstruction input pin not configured and not using status messages, obstruction detection disabled");
   }
 
+  // TODO: Remove TOF code
   if (g_status.tof_timer_active)
   {
     ESP_LOGD(TAG, "Creating TOF timer");
@@ -392,9 +406,8 @@ esp_err_t gdo_init(const gdo_config_t *config)
   }
   else
   {
+    // Configuring UART for non-dry-contact protocol, begin in secplus protocol v1 as its the easiest to detect.
     ESP_LOGD(TAG, "Configuring UART %d", g_config.uart_num);
-    // dry contact does not require serial comms
-    // Begin in secplus protocol v1 as its the easiest to detect.
     // Reset pins to a known state before configuring the UART peripheral
     gpio_reset_pin(g_config.uart_tx_pin);
     gpio_reset_pin(g_config.uart_rx_pin);
@@ -430,6 +443,7 @@ esp_err_t gdo_init(const gdo_config_t *config)
     }
   }
 
+  // Finally, create the queue for GDO message transmission
   gdo_tx_queue = xQueueCreate(16, sizeof(gdo_tx_message_t));
   if (!gdo_tx_queue)
   {
@@ -479,13 +493,28 @@ esp_err_t gdo_deinit(void)
 
   for (int i = 0; i < GDO_CONTACT_MAX - 1; i++)
   {
-    if (gdo_contact_task_handle[i])
+    if (gdo_contact_info[i].pin != GPIO_NUM_NC)
     {
-      vTaskDelete(gdo_contact_task_handle[i]);
-      gdo_contact_task_handle[i] = NULL;
-      ESP_LOGD(TAG, "Stopped contact task %d", i);
+      xTaskNotify(gdo_contact_info[i].notifyTask, NOTIFY_CLEANUP_BIT, eSetBits);
+      while (gdo_contact_info[i].notifyTask)
+      {
+        // Wait for the task to cleanly shut down
+        vTaskDelay(1);
+      }
+      // Clear the contact info after the task has shut down
+      memset(&gdo_contact_info[i], 0, sizeof(gdo_contact_info[i]));
     }
   }
+
+  if (g_config.obst_in_pin != GPIO_NUM_NC)
+  {
+    gpio_isr_handler_remove(g_config.obst_in_pin);
+    ESP_LOGD(TAG, "Removed obstruction sensor ISR handler");
+  }
+
+  // Uninstall the GPIO ISR service after all contact tasks have shut down
+  gpio_uninstall_isr_service();
+  ESP_LOGD(TAG, "Uninstalled GPIO ISR service");
 
   if (gdo_tx_queue)
   {
@@ -506,7 +535,7 @@ esp_err_t gdo_deinit(void)
     esp_timer_stop(motion_detect_timer);
     esp_timer_delete(motion_detect_timer);
     motion_detect_timer = NULL;
-    ESP_LOGD(TAG, "Stopped TOF timer");
+    ESP_LOGD(TAG, "Stopped motion detect timer");
   }
 
   if (door_position_sync_timer)
@@ -580,6 +609,7 @@ esp_err_t gdo_deinit(void)
   err = uart_driver_delete(g_config.uart_num);
 
 done:
+  ESP_LOGI(TAG, "Stopped GDO driver\n");
   return err;
 }
 
@@ -605,6 +635,7 @@ esp_err_t gdo_start(gdo_event_callback_t event_callback, void *user_arg)
 
   if (!PROTOCOL_IS_DRY_CONTACT(g_status.protocol))
   {
+    // Not dry contact, so initialize UART, which creates the event queue.
     err = uart_driver_install(g_config.uart_num, RX_BUFFER_SIZE, 0, 32, &gdo_event_queue, 0);
     if (err != ESP_OK)
     {
@@ -625,6 +656,7 @@ esp_err_t gdo_start(gdo_event_callback_t event_callback, void *user_arg)
   }
   else
   {
+    // Protocol is dry contact, we need to create the event queue.
     gdo_event_queue = xQueueCreate(16, sizeof(gdo_event_t));
     if (!gdo_event_queue)
     {
@@ -632,84 +664,20 @@ esp_err_t gdo_start(gdo_event_callback_t event_callback, void *user_arg)
     }
   }
 
-  if (g_config.dc_open_pin != GPIO_NUM_NC)
+  // Initialize GPIO pin information so we can then just loop through them
+  gdo_contact_info[GDO_CONTACT_DOOR_OPEN - 1].pin = g_config.dc_open_pin;
+  gdo_contact_info[GDO_CONTACT_DOOR_CLOSE - 1].pin = g_config.dc_close_pin;
+  gdo_contact_info[GDO_CONTACT_DOOR_TOGGLE - 1].pin = g_config.dc_toggle_pin;
+  for (int i = 0; i < GDO_CONTACT_MAX - 1; i++)
   {
-    static gdo_contact_t info;
-    info.contact = GDO_CONTACT_DOOR_OPEN;
-    info.pin = g_config.dc_open_pin;
-    // High priority as it needs to handle in real time, pin to CPU 1 so does not share with
-    // HomeKit/WiFi/mdns/etc.
+    char task_name[32];
+    snprintf(task_name, sizeof(task_name), "gdo_%s_ISR", gdo_contact_type_to_string(i + 1));
+    gdo_contact_info[i].contact = i + 1;
 #if defined(CONFIG_FREERTOS_UNICORE) || defined(NO_CORE_PINNING)
-    if (xTaskCreate(gdo_contact_task,
-                    "gdo_open_ISR",
-                    GDO_TASK_STACK_SIZE,
-                    &info,
-                    GDO_TASK_PRIORITY_HIGH,
-                    &gdo_contact_task_handle[GDO_CONTACT_DOOR_OPEN - 1]) != pdPASS)
+    if (xTaskCreate(gdo_contact_task, task_name, GDO_TASK_STACK_SIZE, &gdo_contact_info[i], GDO_TASK_PRIORITY_HIGH, NULL) != pdPASS)
 #else
-    if (xTaskCreatePinnedToCore(gdo_contact_task,
-                                "gdo_open_ISR",
-                                GDO_TASK_STACK_SIZE,
-                                &info,
-                                GDO_TASK_PRIORITY_HIGH,
-                                &gdo_contact_task_handle[GDO_CONTACT_DOOR_OPEN - 1],
-                                0) != pdPASS)
-#endif
-    {
-      return ESP_ERR_NO_MEM;
-    }
-  }
-
-  if (g_config.dc_close_pin != GPIO_NUM_NC)
-  {
-    static gdo_contact_t info;
-    info.contact = GDO_CONTACT_DOOR_CLOSE;
-    info.pin = g_config.dc_close_pin;
-    // High priority as it needs to handle in real time, pin to CPU 1 so does not share with
-    // HomeKit/WiFi/mdns/etc.
-#if defined(CONFIG_FREERTOS_UNICORE) || defined(NO_CORE_PINNING)
-    if (xTaskCreate(gdo_contact_task,
-                    "gdo_close_ISR",
-                    GDO_TASK_STACK_SIZE,
-                    &info,
-                    GDO_TASK_PRIORITY_HIGH,
-                    &gdo_contact_task_handle[GDO_CONTACT_DOOR_CLOSE - 1]) != pdPASS)
-#else
-    if (xTaskCreatePinnedToCore(gdo_contact_task,
-                                "gdo_close_ISR",
-                                GDO_TASK_STACK_SIZE,
-                                &info,
-                                GDO_TASK_PRIORITY_HIGH,
-                                &gdo_contact_task_handle[GDO_CONTACT_DOOR_CLOSE - 1],
-                                0) != pdPASS)
-#endif
-    {
-      return ESP_ERR_NO_MEM;
-    }
-  }
-
-  if (g_config.dc_toggle_pin != GPIO_NUM_NC)
-  {
-    static gdo_contact_t info;
-    info.contact = GDO_CONTACT_DOOR_TOGGLE;
-    info.pin = g_config.dc_toggle_pin;
-    // High priority as it needs to handle in real time, pin to CPU 1 so does not share with
-    // HomeKit/WiFi/mdns/etc.
-#if defined(CONFIG_FREERTOS_UNICORE) || defined(NO_CORE_PINNING)
-    if (xTaskCreate(gdo_contact_task,
-                    "gdo_toggle_ISR",
-                    GDO_TASK_STACK_SIZE,
-                    &info,
-                    GDO_TASK_PRIORITY_HIGH,
-                    &gdo_contact_task_handle[GDO_CONTACT_DOOR_TOGGLE - 1]) != pdPASS)
-#else
-    if (xTaskCreatePinnedToCore(gdo_contact_task,
-                                "gdo_toggle_ISR",
-                                GDO_TASK_STACK_SIZE,
-                                &info,
-                                GDO_TASK_PRIORITY_HIGH,
-                                &gdo_contact_task_handle[GDO_CONTACT_DOOR_TOGGLE - 1],
-                                0) != pdPASS)
+    if (xTaskCreatePinnedToCore(
+            gdo_contact_task, task_name, GDO_TASK_STACK_SIZE, &gdo_contact_info[i], GDO_TASK_PRIORITY_HIGH, NULL, 0) != pdPASS)
 #endif
     {
       return ESP_ERR_NO_MEM;
@@ -1341,7 +1309,7 @@ esp_err_t gdo_set_client_id(uint32_t client_id)
 }
 
 /**
- * @brief Sets the protocol to use to communicate with the GDO.
+ * @brief Sets the protocol to use to communicate with the GDO, must be called before gdo_init()
  * @param protocol The protocol to use.
  * @return ESP_OK on success, ESP_ERR_INVALID_ARG if the protocol is invalid,
  * ESP_ERR_INVALID_STATE if the protocol is already set.
@@ -3610,10 +3578,13 @@ static void IRAM_ATTR gdo_contact_isr_handler(void *arg)
     info->level = gpio_get_level(info->pin);
     info->count = 0;
     info->countTimestamp = info->levelTimestamp = esp_timer_get_time();
-    portEXIT_CRITICAL_ISR(&info->mux);
 
-    BaseType_t xHigherPriorityTaskWoken;
-    xTaskNotifyFromISR(info->notifyTask, 0, eNoAction, &xHigherPriorityTaskWoken);
+    BaseType_t xHigherPriorityTaskWoken = 0;
+    if (info->notifyTask != NULL)
+    {
+      xTaskNotifyFromISR(info->notifyTask, NOTIFY_EVENT_BIT, eSetBits, &xHigherPriorityTaskWoken);
+    }
+    portEXIT_CRITICAL_ISR(&info->mux);
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
     return;
   }
@@ -3694,6 +3665,8 @@ static void gdo_contact_task(void *arg)
     return;
   }
 
+  gpio_reset_pin(info->pin);
+
   // Install ISR handler for dry contact pin
   gpio_config_t io_conf = {
       .pin_bit_mask = (1ULL << info->pin),
@@ -3719,16 +3692,27 @@ static void gdo_contact_task(void *arg)
 
   // Notify ourselves... so we will immediately process current GPIO level to set initial state
   info->level = gpio_get_level(info->pin);
-  xTaskNotify(info->notifyTask, 0, eNoAction);
+  xTaskNotify(info->notifyTask, NOTIFY_EVENT_BIT, eSetBits);
 
+  uint32_t value = 0;
   for (;;)
   {
-    xTaskNotifyWait(0, 0, NULL, portMAX_DELAY);
+    xTaskNotifyWait(0, NOTIFY_EVENT_BIT | NOTIFY_CLEANUP_BIT, &value, portMAX_DELAY);
+    if (value & NOTIFY_CLEANUP_BIT)
+      break;
     ESP_LOGD(
         TAG, "Wake up for GPIO pin %d (%s sensor), level is %d", info->pin, gdo_contact_type_to_string(info->contact), info->level);
     esp_timer_stop(info->debounceTimer); // Just to be super safe, should not be active.
     esp_timer_start_once(info->debounceTimer, g_config.dc_debounce_ms * 1000);
   }
+
+  ESP_LOGD(TAG, "Cleaning up contact debounce task for GPIO pin %d", info->pin);
+  portENTER_CRITICAL(&info->mux);
+  gpio_isr_handler_remove(info->pin);
+  portEXIT_CRITICAL(&info->mux);
+  esp_timer_delete(info->debounceTimer);
+  info->notifyTask = NULL;
+  vTaskDelete(NULL);
 }
 
 /**
