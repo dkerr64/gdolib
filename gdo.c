@@ -479,9 +479,21 @@ esp_err_t gdo_deinit(void)
 
   if (gdo_main_task_handle)
   {
-    vTaskDelete(gdo_main_task_handle);
-    gdo_main_task_handle = NULL;
-    ESP_LOGD(TAG, "Stopped main task");
+    if (queue_event((gdo_event_t){GDO_EVENT_SHUTDOWN}) == ESP_OK)
+    {
+      while (gdo_main_task_handle)
+      {
+        // Wait for the main task to shut down
+        vTaskDelay(1);
+      }
+    }
+    else
+    {
+      // Pull the rug if we could not send the shutdown event
+      vTaskDelete(gdo_main_task_handle);
+      gdo_main_task_handle = NULL;
+      ESP_LOGD(TAG, "Clean shutdown of main task failed, forced deletion");
+    }
   }
 
   if (gdo_sync_task_handle)
@@ -2639,6 +2651,9 @@ static void gdo_main_task(void *arg)
       case GDO_EVENT_TOF_TIMER:
         cb_event = GDO_CB_EVENT_TOF_TIMER;
         break;
+      case GDO_EVENT_SHUTDOWN:
+        cb_event = GDO_CB_EVENT_SHUTDOWN;
+        break;
       default:
         ESP_LOGD(TAG, "Unhandled gdo event: %d", event.gdo_event);
         break;
@@ -2648,9 +2663,16 @@ static void gdo_main_task(void *arg)
       {
         g_event_callback(&g_status, cb_event, g_user_cb_arg);
       }
+      if (cb_event == GDO_CB_EVENT_SHUTDOWN)
+      {
+        goto done;
+      }
     }
   }
 
+done:
+  ESP_LOGD(TAG, "Stopped main task");
+  gdo_main_task_handle = NULL;
   vTaskDelete(NULL);
 }
 
