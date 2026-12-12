@@ -219,7 +219,7 @@ typedef struct {                    // DIRECTION |          | SEC+ PROTOCOLS    
   bool obst_invert;                 // input     | optional | Invert obst pin logic       | Invert obst pin logic |
   gpio_num_t uart_tx_pin;           // output    | required | UART TX pin                 | pulse to toggle door  |
   gpio_num_t uart_rx_pin;           // input     | required | UART RX pin                 | unused                |
-  gpio_num_t obst_in_pin;           // input     | optional | GDO sensor                  | GDO sensor            | Obstruction input pin, must not be GPIO_NUM_NC if obst_from_status is false
+  gpio_num_t obst_in_pin;           // input     | optional | GDO sensor                  | GDO sensor            | Obstruction input pin, ignored if obst_from_status is true
   gpio_num_t dc_open_pin;           // input     | optional | pulse to open door          | door open sensor      | dry contact open sensor or door open momentary switch
   gpio_num_t dc_close_pin;          // input     | optional | pulse to close door         | door close sensor     | dry contact close sensor or door close momentary switch
   gpio_num_t dc_toggle_pin;         // input     | optional | pulse to toggle light       | Unused                | light toggle momentary switch
@@ -239,6 +239,7 @@ gpio_num_t err_GPIO_NUM_0(void);
 #define GPIO_NUM_0 (err_GPIO_NUM_0())
 #endif
 // clang-format on
+
 /**
  * @brief Callback function for GDO events.
  * @param status The current status of the GDO.
@@ -482,7 +483,7 @@ esp_err_t gdo_set_rolling_code(uint32_t rolling_code);
 esp_err_t gdo_set_client_id(uint32_t client_id);
 
 /**
- * @brief Sets the protocol to use to communicate with the GDO.
+ * @brief Sets the protocol to use to communicate with the GDO, must be called before gdo_init()
  * @param protocol The protocol to use.
  * @return ESP_OK on success, ESP_ERR_INVALID_ARG if the protocol is invalid,
  * ESP_ERR_INVALID_STATE if the protocol is already set.
